@@ -61,4 +61,4 @@ backup:
 	docker compose --profile ops run --rm backup
 
 backup-release:
-	docker compose -f compose.yaml -f compose.release.yaml --profile ops run --rm --no-build backup
+	docker compose -f compose.yaml -f compose.release.yaml --profile ops run --rm backup
