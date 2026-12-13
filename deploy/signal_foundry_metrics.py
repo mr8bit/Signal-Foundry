@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 
@@ -31,14 +32,19 @@ def collect(project, output, timeout=90):
     error = ''
     try:
         result = subprocess.run([
-            'docker', 'compose', '-f', 'compose.yaml', '-f', 'compose.release.yaml',
-            'exec', '-T', 'worker', 'python', 'monitoring.py'],
+            'docker', 'compose', 'exec', '-T', 'worker', 'python', 'monitoring.py'],
             cwd=project, capture_output=True, text=True, timeout=timeout, check=True)
         if not result.stdout.startswith('# HELP signal_foundry_'):
             raise RuntimeError('Invalid metrics payload')
         atomic(output / 'signal-foundry.prom', result.stdout)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, RuntimeError) as exc:
-        error = type(exc).__name__
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or '').strip()
+        if stderr:
+            sys.stderr.write(stderr + '\n')
+        tail = stderr.splitlines()[-1][:200] if stderr else ''
+        error = f'{type(exc).__name__} (exit {exc.returncode})' + (f': {tail}' if tail else '')
+    except (subprocess.TimeoutExpired, OSError, RuntimeError) as exc:
+        error = f'{type(exc).__name__}: {exc}' if str(exc) else type(exc).__name__
     atomic(output / 'signal-foundry-status.prom', status_text(not error, started))
     if error:
         raise RuntimeError('Signal Foundry metrics failed: ' + error)

@@ -26,6 +26,7 @@ class Collector:
         self.state=state or ServiceState();self.publications=publications or Publications()
         self.client=client or bot.RedditRSS();self.stop=threading.Event()
         self.schedule=schedule or SourceSchedule(self.state,self.client)
+        self._process_lock=None;self._lock_lost=False
 
     def publish_snapshot(self,posts=None):
         data=dashboard.build(write=False,posts=posts,history=True)
@@ -64,13 +65,20 @@ class Collector:
 
     def heartbeats(self):
         while not self.stop.is_set():
-            self.state.heartbeat('collector',scoring_version=SCORING_VERSION)
+            if self._process_lock is not None and not self._process_lock.alive():
+                LOG.error('collector_lock_lost')
+                self._lock_lost=True
+                self.stop.set()
+                return
+            try:self.state.heartbeat('collector',scoring_version=SCORING_VERSION)
+            except Exception:LOG.exception('collector_heartbeat_failed')
             self.stop.wait(5)
 
     def run(self,once=False):
         Path('data').mkdir(exist_ok=True)
+        self._lock_lost=False
         with ExitStack() as stack:
-            try:stack.enter_context(db.advisory_lock('collector:process',blocking=False))
+            try:self._process_lock=stack.enter_context(db.advisory_lock('collector:process',blocking=False))
             except BlockingIOError:raise RuntimeError('A collector is already running') from None
             self.state.recover()
             self.state.heartbeat('collector',scoring_version=SCORING_VERSION)
@@ -93,7 +101,10 @@ class Collector:
                     self.stop.wait(5)
             finally:
                 self.stop.set();thread.join(timeout=6)
-                self.state.heartbeat('collector',status='stopped',scoring_version=SCORING_VERSION)
+                self._process_lock=None
+                try:self.state.heartbeat('collector',status='stopped',scoring_version=SCORING_VERSION)
+                except Exception:LOG.exception('collector_stop_heartbeat_failed')
+        return 1 if self._lock_lost else 0
 
 
 def main():

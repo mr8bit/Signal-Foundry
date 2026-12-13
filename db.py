@@ -107,20 +107,42 @@ def connect():
         db.close()
 
 
+class AdvisoryLock:
+    def __init__(self,conn,number):
+        self._conn=conn;self._number=number;self._lock=threading.Lock();self._released=False
+
+    def alive(self):
+        with self._lock:
+            if self._released or self._conn.closed:return False
+            try:
+                self._conn.execute('SELECT 1').fetchone()
+                self._conn.commit()
+                return True
+            except Exception:
+                return False
+
+    def release(self,acquired):
+        with self._lock:
+            self._released=True
+            try:
+                if acquired and not self._conn.closed:
+                    self._conn.execute('SELECT pg_advisory_unlock(%s)',(self._number,))
+                    self._conn.commit()
+            except Exception:pass
+            try:self._conn.close()
+            except Exception:pass
+
+
 @contextmanager
 def advisory_lock(key,blocking=True):
     init_schema()
-    db=raw_connect();number=lock_key(key);acquired=False
+    db=raw_connect();number=lock_key(key);acquired=False;handle=AdvisoryLock(db,number)
     try:
         if blocking:db.execute('SELECT pg_advisory_lock(%s)',(number,));acquired=True
         else:
             acquired=db.execute('SELECT pg_try_advisory_lock(%s) AS acquired',(number,)).fetchone()['acquired']
             if not acquired:raise BlockingIOError
         db.commit()
-        yield
+        yield handle
     finally:
-        try:
-            if acquired:db.execute('SELECT pg_advisory_unlock(%s)',(number,))
-            db.commit()
-        except Exception:pass
-        db.close()
+        handle.release(acquired)

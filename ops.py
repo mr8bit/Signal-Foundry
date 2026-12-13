@@ -96,7 +96,7 @@ def backup(root):
 
 
 def restore(source):
-    Path('data').mkdir(exist_ok=True)
+    target=Path('data');target.mkdir(exist_ok=True)
     db.init_schema()
     with db.connect() as conn:
         tables=('news','responses','hosts','meta','jobs','source_schedule','readings','story_daily','checks','vectors','deliveries','aliases')
@@ -105,8 +105,12 @@ def restore(source):
     subprocess.run(['pg_restore','--dbname',db.settings()['dbname'],'--clean','--if-exists','--exit-on-error',
                     '--single-transaction',str(source/'postgres.dump')],check=True)
     for name in FILES:
-        src=source/name;dst=Path('data')/name
+        src=source/name;dst=target/name
         if src.exists():shutil.copy2(src,dst)
+    if (source/'articles').exists():
+        shutil.copytree(source/'articles',target/'articles',dirs_exist_ok=True)
+    if os.geteuid()==0:
+        for path in [target,*target.rglob('*')]:os.chown(path,10001,10001)
     print('PostgreSQL backup restored')
 
 

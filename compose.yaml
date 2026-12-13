@@ -26,7 +26,6 @@ x-service: &service
     PGUSER: ${POSTGRES_USER:-signal}
     PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     PGCONNECT_TIMEOUT: ${PGCONNECT_TIMEOUT:-10}
-    DASHBOARD_HTML: data/dashboard.html
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
     REDDIT_USER_AGENT: ${REDDIT_USER_AGENT:-reddit-reposter/1.0}
 
@@ -34,6 +33,9 @@ services:
   postgres:
     image: postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
     stop_grace_period: 60s
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-signal}
@@ -65,7 +67,7 @@ services:
       SIGNAL_EMBEDDINGS_URL: ${SIGNAL_EMBEDDINGS_URL:-}
       SIGNAL_EMBEDDINGS_KEY: ${SIGNAL_EMBEDDINGS_KEY:-}
       SIGNAL_EMBEDDINGS_MODEL: ${SIGNAL_EMBEDDINGS_MODEL:-}
-    mem_limit: 512m
+    mem_limit: ${WORKER_MEM_LIMIT:-512m}
     cpus: 1.0
     healthcheck:
       test: [CMD, python, ops.py, health, collector]
@@ -85,10 +87,11 @@ services:
       SIGNAL_ADMIN_TOKEN: ${SIGNAL_ADMIN_TOKEN:-}
       WEB_WORKERS: ${WEB_WORKERS:-2}
       WEB_THREADS: ${WEB_THREADS:-4}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       SIGNAL_READY_MAX_AGE: ${SIGNAL_READY_MAX_AGE:-7200}
     ports:
       - "${SIGNAL_BIND_IP:-127.0.0.1}:${SIGNAL_PORT:-8765}:8765"
-    mem_limit: 512m
+    mem_limit: ${WEB_MEM_LIMIT:-512m}
     cpus: 1.0
     healthcheck:
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/health/live',timeout=3).read()"]

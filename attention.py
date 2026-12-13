@@ -84,6 +84,10 @@ class Store:
             connection.execute('DELETE FROM readings WHERE observed_at<%s',(now-KEEP_SECONDS,))
         return len(pending)
 
+    def load_checks(self):
+        with db.connect() as connection:
+            return {(row['key'],row['kind']):row['checked_at'] for row in connection.execute('SELECT key,kind,checked_at FROM checks')}
+
     def due(self,key,kind,ttl,now):
         with db.connect() as connection:
             row=connection.execute('SELECT checked_at FROM checks WHERE key=%s AND kind=%s',(key,kind)).fetchone()
@@ -202,14 +206,20 @@ class Lookups:
         self.token=os.getenv('GITHUB_TOKEN','').strip()
         self.ua=os.getenv('ATTENTION_USER_AGENT','Signal-Foundry/1.0 (+https://github.com/mr8bit/Signal-Foundry)')
         self.counts=defaultdict(int);self.errors=defaultdict(int)
+        self._checks=store.load_checks() if hasattr(store,'load_checks') else None
 
     def open(self):return time.time()<self.deadline and not (self.stop is not None and self.stop.is_set())
+
+    def is_due(self,key,kind,ttl):
+        if self._checks is None:return self.store.due(key,kind,ttl,self.now)
+        last=self._checks.get((key,kind))
+        return last is None or self.now-last>=ttl
 
     def take(self,kind,key,published=None):
         limit=self.cfg['limits']['github_without_token'] if kind=='github' and not self.token else self.cfg['limits'].get(kind,50)
         fresh=published is not None and self.now-published<self.cfg['fresh_hours']*3600 and kind in self.cfg['fresh_ttl_seconds']
         ttl=self.cfg['fresh_ttl_seconds'][kind] if fresh else self.cfg['ttl_seconds'][kind]
-        if not self.open() or self.counts[kind]>=limit or not self.store.due(key,kind,ttl,self.now):return False
+        if not self.open() or self.counts[kind]>=limit or not self.is_due(key,kind,ttl):return False
         self.counts[kind]+=1;return True
 
     def fetch(self,kind,key,url,headers=None,ttl=None,validator=None):
@@ -219,6 +229,7 @@ class Lookups:
         except (CacheError,ValueError) as exc:
             self.errors[kind]+=1;LOG.info('attention_lookup_failed kind=%s error=%s',kind,exc);return None
         self.store.checked(key,kind,self.now)
+        if self._checks is not None:self._checks[(key,kind)]=self.now
         return body
 
     def hn(self,key,url):
@@ -257,7 +268,7 @@ class Lookups:
         return [(key,'news_outlets',parse_gnews(body,title,own_host or key.split('/',1)[0]))] if body else []
 
     def most_read(self,name,url):
-        if not self.open() or not self.store.due(url,'most_read',self.cfg['ttl_seconds']['most_read'],self.now):return []
+        if not self.open() or not self.is_due(url,'most_read',self.cfg['ttl_seconds']['most_read']):return []
         body=self.fetch('most_read',url,url,{'Accept':'text/html'},validator=lambda b:parse_most_read(b,url))
         if body is None:return []
         links=parse_most_read(body,url)

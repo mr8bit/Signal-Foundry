@@ -1,4 +1,5 @@
 """Publish immutable dashboard generations, switch readers with one atomic pointer."""
+import base64
 from hashlib import sha256
 import json
 import os
@@ -21,12 +22,13 @@ class Publications:
         folder=self.root/'generations'/identifier;folder.mkdir(parents=True)
         html=dashboard.render_html(data).encode()
         raw=json.dumps(data,ensure_ascii=False).encode()
+        script_hash=base64.b64encode(sha256(dashboard.script_source().encode()).digest()).decode()
         dashboard.write_atomic(folder/'index.html',html);dashboard.write_atomic(folder/'news.json',raw)
         base=os.getenv('SIGNAL_PUBLIC_URL','http://127.0.0.1:8765').rstrip('/')
         dashboard.write_atomic(folder/'feed.xml',dashboard.rss(data,base_url=base))
         manifest=dict(generation=identifier,generated_at=data['generated_at'],collected_at=data.get('collected_at',data['generated_at']),
                       scoring_version=data['scoring_version'],items=len(data['items']),html_etag=sha256(html).hexdigest(),
-                      json_etag=sha256(raw).hexdigest())
+                      json_etag=sha256(raw).hexdigest(),script_hash=script_hash)
         dashboard.write_atomic(self.root/'current.json',json.dumps(manifest))
         self.prune(identifier)
         return manifest

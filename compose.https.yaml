@@ -1,5 +1,9 @@
 # Optional edge proxy. Set SIGNAL_DOMAIN and SIGNAL_PUBLIC_URL in .env first.
 services:
+  web:
+    environment:
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+
   proxy:
     image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     restart: unless-stopped

@@ -38,7 +38,7 @@ SERIES_POINTS=12
 SERIES_WINDOW=7*86400
 
 
-@lru_cache(maxsize=65536)
+@lru_cache(maxsize=16384)
 def _enterprise_matches(title,body,category):
     found={}
     for label,kind,pattern in ENTERPRISE_RULES:

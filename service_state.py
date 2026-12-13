@@ -50,21 +50,24 @@ class ServiceState:
 
     def finish(self,job_id,error=None):
         now=time.time()
-        with self.connect() as db:
-            db.execute('UPDATE jobs SET status=%s,finished=%s,error=%s WHERE id=%s',('failed' if error else 'done',now,error,job_id))
-            db.execute("DELETE FROM jobs WHERE finished IS NOT NULL AND finished<%s",(now-30*86400,))
+        with self.connect() as conn:
+            conn.execute('UPDATE jobs SET status=%s,finished=%s,error=%s WHERE id=%s',('failed' if error else 'done',now,error,job_id))
+            conn.execute("DELETE FROM jobs WHERE finished IS NOT NULL AND finished<%s",(now-30*86400,))
             key='collections_failed' if error else 'collections_succeeded'
-            row=db.execute('SELECT value FROM meta WHERE key=%s',(key,)).fetchone()
+            row=conn.execute('SELECT value FROM meta WHERE key=%s',(key,)).fetchone()
             count=json.loads(row['value']) if row else 0
-            db.execute('INSERT INTO meta VALUES (%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(key,json.dumps(count+1)))
-        if not error:self.set('last_success',now)
+            conn.execute('INSERT INTO meta VALUES (%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(key,json.dumps(count+1)))
+            if not error:
+                conn.execute('INSERT INTO meta VALUES (%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('last_success',json.dumps(now)))
 
     def status(self):
-        with self.connect() as db:
-            row=db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 1').fetchone()
+        with self.connect() as conn:
+            row=conn.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 1').fetchone()
+            meta={r['key']:json.loads(r['value']) for r in conn.execute(
+                "SELECT key,value FROM meta WHERE key IN ('heartbeat:collector','heartbeat:publisher','last_success','collections_succeeded','collections_failed')")}
         job=dict(row) if row else None
         return dict(refreshing=bool(job and job['status'] in ('queued','running')),job=job,
                     error=job.get('error') if job and job['status']=='failed' else None,
-                    collector=self.get('heartbeat:collector'),publisher=self.get('heartbeat:publisher'),
-                    last_success=self.get('last_success'),collections_succeeded=self.get('collections_succeeded',0),
-                    collections_failed=self.get('collections_failed',0))
+                    collector=meta.get('heartbeat:collector'),publisher=meta.get('heartbeat:publisher'),
+                    last_success=meta.get('last_success'),collections_succeeded=meta.get('collections_succeeded',0),
+                    collections_failed=meta.get('collections_failed',0))

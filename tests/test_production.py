@@ -114,6 +114,23 @@ class Production(unittest.TestCase):
         self.assertEqual(self.publications.load()['manifest']['generation'],generation)
         self.assertEqual(self.state.status()['collections_failed'],1)
 
+    def test_csp_uses_published_generation_script_hash(self):
+        old_hash='A'*43+'='
+        manifest_path=self.root/'published'/'current.json'
+        manifest=json.loads(manifest_path.read_text());manifest['script_hash']=old_hash
+        manifest_path.write_text(json.dumps(manifest))
+        self.publications._cached=None
+        headers=request(self.app,'/')['headers']
+        self.assertIn(f"'sha256-{old_hash}'",headers['Content-Security-Policy'])
+
+    def test_rss_cache_keeps_multiple_periods_within_bucket(self):
+        with patch('production.time.time',return_value=1000),patch('dashboard.rss',wraps=dashboard.rss) as build_rss:
+            request(self.app,'/api/rss?sort=day')
+            request(self.app,'/api/rss?sort=week')
+            request(self.app,'/api/rss?sort=day')
+            request(self.app,'/api/rss?sort=week')
+        self.assertEqual(build_rss.call_count,2)
+
 
 @contextmanager
 def isolated_workspace():
@@ -159,6 +176,8 @@ class Recovery(unittest.TestCase):
             self.assertEqual(pub.load()['data']['scoring_version'],SCORING_VERSION)
             with db.connect() as conn:first=conn.execute('SELECT first_seen FROM news').fetchone()['first_seen']
             snapshots=Path('data/feed-snapshot.json').stat().st_mtime
+            Path('data/articles').mkdir(exist_ok=True)
+            Path('data/articles/sample.json').write_text('{"url":"https://techcrunch.com/a","fetched_at":1,"text":"body"}')
             with patch('builtins.print'):ops.backup(root/'backups')
             backup=next((root/'backups').iterdir())
             Path('data').rename('previous-data')
@@ -167,7 +186,13 @@ class Recovery(unittest.TestCase):
                 conn.execute(SQL('DROP SCHEMA {} CASCADE').format(Identifier(db.schema())));conn.commit()
             finally:conn.close()
             db._ready.clear()
-            with patch('builtins.print'):ops.restore(backup)
+            with patch('builtins.print'),patch('ops.os.geteuid',return_value=0),patch('ops.os.chown') as chown:
+                ops.restore(backup)
             with db.connect() as conn:self.assertEqual(conn.execute('SELECT first_seen FROM news').fetchone()['first_seen'],first)
             self.assertEqual(Path('data/feed-snapshot.json').stat().st_mtime,snapshots)
+            self.assertEqual(Path('data/articles/sample.json').read_text(),'{"url":"https://techcrunch.com/a","fetched_at":1,"text":"body"}')
+            chowned={Path(call.args[0]) for call in chown.call_args_list}
+            self.assertIn(Path('data/feed-snapshot.json'),chowned)
+            self.assertIn(Path('data/articles/sample.json'),chowned)
+            self.assertTrue(all(call.args[1:]==(10001,10001) for call in chown.call_args_list))
             self.assertEqual(ServiceState().status()['collections_succeeded'],1)

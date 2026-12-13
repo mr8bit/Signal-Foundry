@@ -17,6 +17,11 @@ from service_state import ServiceState
 LOG=logging.getLogger('web')
 # Lets agents that only read headers find the machine-readable views of the dashboard.
 AGENT_LINKS='</llms.txt>; rel="help"; type="text/plain", </signals.md>; rel="alternate"; type="text/markdown", </api/signals>; rel="alternate"; type="application/json"'
+B64_CHARS=frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=')
+
+
+def valid_script_hash(value):
+    return isinstance(value,str) and len(value)==44 and all(c in B64_CHARS for c in value)
 
 
 class SignalApp:
@@ -41,12 +46,13 @@ class SignalApp:
             if value.get(role):value[role]={k:v for k,v in value[role].items() if k!='pid'}
         return value
 
-    def response(self,start,status,body=b'',content_type='application/json; charset=utf-8',headers=None,environ=None,cache=True):
+    def response(self,start,status,body=b'',content_type='application/json; charset=utf-8',headers=None,environ=None,cache=True,script_hash=None):
         body=body.encode() if isinstance(body,str) else body
+        csp_hash=script_hash if valid_script_hash(script_hash) else self.script_hash
         extra=list(headers or [])
         extra.extend([('Content-Type',content_type),('Cache-Control','no-cache'),('X-Content-Type-Options','nosniff'),
                       ('Referrer-Policy','strict-origin-when-cross-origin'),('X-Frame-Options','DENY'),
-                      ('Content-Security-Policy',"default-src 'self'; script-src 'self' 'sha256-"+self.script_hash+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")])
+                      ('Content-Security-Policy',"default-src 'self'; script-src 'self' 'sha256-"+csp_hash+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")])
         if cache and status==200:
             tag='"'+sha256(body).hexdigest()+'"';extra.append(('ETag',tag))
             if environ and environ.get('HTTP_IF_NONE_MATCH')==tag:
@@ -100,7 +106,8 @@ class SignalApp:
             if 'text/markdown' in accept and 'text/html' not in accept:
                 return self.response(start,200,digest.markdown(pub['data'],base_url=self.public_url),'text/markdown; charset=utf-8',
                                      headers=[('Vary','Accept')],environ=env)
-            return self.response(start,200,pub['html'],'text/html; charset=utf-8',headers=[('Vary','Accept'),('Link',AGENT_LINKS)],environ=env)
+            return self.response(start,200,pub['html'],'text/html; charset=utf-8',headers=[('Vary','Accept'),('Link',AGENT_LINKS)],environ=env,
+                                 script_hash=pub['manifest'].get('script_hash'))
         if path=='/llms.txt':return self.response(start,200,digest.llms_txt(pub['data'],self.public_url),'text/plain; charset=utf-8',environ=env)
         if path in ('/signals.md','/index.md','/api/signals'):
             try:period,category,limit=digest.query(parse_qs(env.get('QUERY_STRING','')))
@@ -112,10 +119,13 @@ class SignalApp:
         if path in ('/api/rss','/data/feed.xml'):
             period=parse_qs(env.get('QUERY_STRING','')).get('sort',['day'])[0]
             if period not in dashboard.PERIODS:return self.response(start,400,'{"error":"Unknown sort"}',cache=False,environ=env)
-            key=(pub['manifest']['generation'],period,int(time.time()//30))
+            gen=pub['manifest']['generation'];bucket=int(time.time()//30);key=(gen,period,bucket)
             with self._rss_lock:
-                if key not in self._rss:self._rss={key:dashboard.rss(pub['data'],period,base_url=self.public_url)}
-                body=self._rss[key]
+                body=self._rss.get(key)
+                if body is None:
+                    body=dashboard.rss(pub['data'],period,base_url=self.public_url)
+                    self._rss={k:v for k,v in self._rss.items() if k[0]==gen and k[2]==bucket}
+                    self._rss[key]=body
             return self.response(start,200,body,'application/rss+xml; charset=utf-8',environ=env)
         return self.response(start,404,'{"error":"Not found"}',environ=env,cache=False)
 

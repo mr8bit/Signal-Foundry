@@ -21,7 +21,7 @@ Open **http://127.0.0.1:8765**. `make up` automatically builds the local image a
 
 ## Prebuilt Docker images
 
-GitHub Actions runs Python and JavaScript tests, validates Compose, builds the image and runs an isolated smoke test. After these checks pass, pushes to `main` and version tags matching `v*` publish a Linux AMD64 image to:
+GitHub Actions runs Python and JavaScript tests, validates Compose, builds the image and runs an isolated smoke test. After these checks pass, pushes to `main` and version tags matching `v*` publish a multi-arch Linux (`amd64`, `arm64`) image to:
 
 ```text
 ghcr.io/mr8bit/signal-foundry
@@ -104,7 +104,7 @@ docker compose -f compose.yaml -f compose.release.yaml -f compose.https.yaml --p
 
 The dashboard supports a board or list view, search, topic filters, source selection per column, saved cards and light/dark themes. Saved cards and view preferences live in browser storage; saved cards still respect the selected period.
 
-Categories include Overall, Models, GitHub, Research papers, Publications, Cloud and Enterprise. In every period, after three stories of one source (all subreddits count as one source, Reddit) further ones from that source compete for the top ten with a fifth of the measure's scale taken off (5 momentum, 20 score, 15 significance): they move down past stronger stories of other sources, not past weak ones. Platform-metric ordering is not limited.
+Categories include Overall, Models, GitHub, Research papers, Publications, Cloud, Enterprise and Russia. In every period, after three stories of one source (all subreddits count as one source, Reddit) further ones from that source compete for the top ten with a fifth of the measure's scale taken off (5 momentum, 20 score, 15 significance): they move down past stronger stories of other sources, not past weak ones. Platform-metric ordering is not limited.
 
 | Period | Window | Ordering and headline measure |
 |---|---|---|
@@ -304,7 +304,7 @@ Restart the publisher after resolving the record. Keep the database across upgra
 | `/metrics` | Prometheus text metrics |
 | `POST /api/refresh` | Request background collection; requires management bearer key |
 
-`/api/signals` and `/signals.md` accept `sort=trending|day|week|month|year|now`, `category=all|models|repos|papers|media|cloud|enterprise`, and `limit=1..100` (default 20). The legacy API default is `now`, a 48-hour editorial ranking; the dashboard defaults to Trending Now. Invalid parameters return 400.
+`/api/signals` and `/signals.md` accept `sort=trending|day|week|month|year|now`, `category=all|models|repos|papers|media|cloud|enterprise|russia`, and `limit=1..100` (default 20). The legacy API default is `now`, a 48-hour editorial ranking; the dashboard defaults to Trending Now. Invalid parameters return 400.
 
 RSS uses the same story-date filtering, period ranking and source diversification as the dashboard and exports source, rank, editorial score, coverage, optional raw points, date kind, original date, metrics and cloud availability in the `urn:ai-signal:feed:1` namespace. The HTML includes top-four signals and 40 feed entries, falling back to Day/Week when Trending Now is empty, plus a JSON-LD top-ten list. Link headers advertise agent formats.
 
@@ -318,10 +318,10 @@ make logs
 make backup
 ```
 
-For published-image deployments, operations must use the release override too:
+For published-image deployments, operations must use the release override too (or `make backup-release`):
 
 ```sh
-docker compose -f compose.yaml -f compose.release.yaml --profile ops run --rm backup
+make backup-release
 docker compose exec worker python source_diagnostics.py
 docker compose exec worker python source_diagnostics.py --probe --source 'GitHub Trending'
 ```

@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -110,6 +111,39 @@ class Monitoring(unittest.TestCase):
                 wrapper['collect']('/opt/signal-foundry', output)
         self.assertEqual((output / 'signal-foundry.prom').read_text(), 'previous metrics\n')
         self.assertIn('signal_foundry_collector_success 0.000000', (output / 'signal-foundry-status.prom').read_text())
+
+    def test_snapshot_reads_active_published_generation_and_handles_cold_start(self):
+        # Cold start without any published files still emits PostgreSQL/service metrics.
+        cold = values(monitoring.snapshot(self.cfg, self.data, now=2000))
+        self.assertEqual(cold['signal_foundry_sources_configured'], 2)
+        self.assertNotIn('signal_foundry_ranking_stories{category="all"}', cold)
+
+        # Active generation from Publications is preferred even if a stale dashboard.json exists.
+        (self.data / 'dashboard.json').write_text(json.dumps(dict(generated_at=100, items=[], signal_rankings={})))
+        gen_dir = self.data / 'published' / 'generations' / '2000-deadbeef'
+        gen_dir.mkdir(parents=True)
+        (gen_dir / 'news.json').write_text(json.dumps(dict(
+            generated_at=1900,
+            items=[dict(column='models', news_at=1950)],
+            signal_rankings=dict(models=[{}]),
+        )))
+        (self.data / 'published' / 'current.json').write_text(json.dumps(dict(generation='2000-deadbeef')))
+
+        text = monitoring.snapshot(self.cfg, self.data, now=2000)
+        found = values(text)
+        self.assertEqual(found['signal_foundry_ranking_stories{category="models"}'], 1)
+        self.assertEqual(found['signal_foundry_ranking_stories{category="all"}'], 1)
+        self.assertEqual(found['signal_foundry_stories_24h{column="models"}'], 1)
+        self.assertIn('signal_foundry_file_bytes{file="dashboard.json"}', text)
+
+    def test_host_wrapper_surfaces_stderr_detail_on_subprocess_error(self):
+        wrapper = runpy.run_path('deploy/signal_foundry_metrics.py')
+        output = Path(self.temp.name)
+        failure = subprocess.CalledProcessError(1, ['docker'], stderr='Traceback\nFileNotFoundError: missing\n')
+        with patch('subprocess.run', side_effect=failure), patch('sys.stderr.write') as err:
+            with self.assertRaisesRegex(RuntimeError, 'FileNotFoundError: missing'):
+                wrapper['collect']('/opt/signal-foundry', output)
+        err.assert_called_once()
 
 
 if __name__ == '__main__':

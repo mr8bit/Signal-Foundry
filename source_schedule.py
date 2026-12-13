@@ -51,19 +51,27 @@ class SourceSchedule:
         posts=json.loads(Path('data/feed-snapshot.json').read_text()) if Path('data/feed-snapshot.json').exists() else []
         statuses=json.loads(Path('data/feed-status.json').read_text()) if Path('data/feed-status.json').exists() else []
         previous={s['name']:s for s in statuses};known={s.casefold():s for s in cfg['subreddits']}
-        for index,(name,url,source) in enumerate(targets):
-            interval=self.interval(source,cfg)
-            if not isinstance(interval,(int,float)) or isinstance(interval,bool) or not 0<interval<float('inf'):
-                raise ValueError('Source poll_seconds must be positive')
-            group={s.casefold() for s in cfg['rss_groups'][index]} if source is None else set()
-            batch=[p for p in posts if (p.get('source_id')==source['id'] if source else p.get('subreddit','').casefold() in group)]
-            status=previous.get(name,dict(status='scheduled',count=len(batch),error=''))|dict(name=name,url=url)
-            row=self.client.http.read(url) or {}
-            due=max(now+index*policy['startup_spread_seconds']+random.uniform(0,policy['startup_spread_seconds']),
-                    row.get('validated_at',0)+interval,self.client.http.not_before(url))
-            with db.connect() as conn:
-                conn.execute('INSERT INTO source_schedule(url,name,payload,status,next_at,last_success) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(url) DO NOTHING',
-                           (url,name,json.dumps(batch,ensure_ascii=False),json.dumps(status,ensure_ascii=False),due,status.get('checked_at') or 0))
+        urls=[url for _,url,_ in targets]
+        not_before=self.client.http.not_before_many(urls)
+        validated={}
+        with db.connect() as conn:
+            if urls:
+                placeholders=','.join(['%s']*len(urls))
+                for row in conn.execute(f'SELECT url,validated_at FROM responses WHERE url IN ({placeholders})',urls):
+                    validated[row['url']]=row['validated_at']
+            pending=[]
+            for index,(name,url,source) in enumerate(targets):
+                interval=self.interval(source,cfg)
+                if not isinstance(interval,(int,float)) or isinstance(interval,bool) or not 0<interval<float('inf'):
+                    raise ValueError('Source poll_seconds must be positive')
+                group={s.casefold() for s in cfg['rss_groups'][index]} if source is None else set()
+                batch=[p for p in posts if (p.get('source_id')==source['id'] if source else p.get('subreddit','').casefold() in group)]
+                status=previous.get(name,dict(status='scheduled',count=len(batch),error=''))|dict(name=name,url=url)
+                due=max(now+index*policy['startup_spread_seconds']+random.uniform(0,policy['startup_spread_seconds']),
+                        validated.get(url,0)+interval,not_before[url])
+                pending.append((url,name,json.dumps(batch,ensure_ascii=False),json.dumps(status,ensure_ascii=False),due,status.get('checked_at') or 0))
+            if pending:
+                conn.cursor().executemany('INSERT INTO source_schedule(url,name,payload,status,next_at,last_success) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(url) DO NOTHING',pending)
         self.targets=targets;self.known=known;self.policy=policy;self.signature=signature
 
     def rows(self,full=True):

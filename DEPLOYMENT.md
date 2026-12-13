@@ -101,8 +101,8 @@ docker compose logs --tail 100 publisher
 ## Резервная копия и восстановление
 
 ```sh
-make backup
-# Эквивалент: docker compose --profile ops run --rm backup
+make backup          # локальный образ (docker compose --profile ops run --rm backup)
+make backup-release  # образ из GHCR без локальной сборки
 ```
 
 Копия помещается в датированный каталог volume `reddit-reposter_signal-backups`: `postgres.dump` в custom-формате `pg_dump` и файлы лент. `.env` нужно хранить отдельно. Для согласованного снимка базы и файлов сначала остановите `worker` и `publisher`, затем сделайте копию и запустите процессы снова.
@@ -121,7 +121,7 @@ docker compose --profile ops run --rm -T --no-deps --entrypoint tar backup -C /b
 2. Распакуйте нужный датированный каталог копии в `./restore`. В нём должны лежать `postgres.dump`, `feed-snapshot.json` и другие файлы, а не ещё один вложенный каталог.
 3. Проверьте `config.json` и `.env`.
 4. Задайте новые имена в `.env`, например `SIGNAL_DATA_VOLUME=reddit-reposter-restored` и `SIGNAL_POSTGRES_VOLUME=reddit-reposter-restored-postgres`.
-5. Выполните `docker compose --profile ops run --rm -v "$PWD/restore:/restore:ro" import python ops.py restore /restore`. Восстановление возможно только в пустую PostgreSQL-базу.
+5. Выполните `docker compose --profile ops run --rm -v "$PWD/restore:/restore:ro" import python ops.py restore /restore` (или с `-f compose.yaml -f compose.release.yaml` для образа из GHCR). Восстановление возможно только в пустую PostgreSQL-базу; команда восстанавливает базу, `feed-snapshot.json`, `feed-status.json`, `articles` и выставляет права владельца `10001:10001`.
 6. Запустите `docker compose up -d --wait worker web` и проверьте `/health/ready`, историю и рейтинги. Telegram включайте отдельно после проверки.
 
 Очередь управления при обычном импорте SQLite не переносится: старые запросы обновления не должны воспроизводиться из копии. История Telegram переносится, чтобы не отправить уже опубликованные записи снова. Для отката остановите сервис и верните предыдущие `SIGNAL_DATA_VOLUME`, `SIGNAL_POSTGRES_VOLUME` и конфигурацию.
@@ -129,12 +129,12 @@ docker compose --profile ops run --rm -T --no-deps --entrypoint tar backup -C /b
 ## Обновление кода
 
 ```sh
-python3 -m unittest discover -s tests -q
-node --check web/dashboard.js
-node --test tests/signal-ranking.test.cjs
-docker compose --profile ops run --rm --no-deps backup
-docker compose build
-docker compose up -d --wait worker web
+make check
+make backup
+make build
+make up
+# Для образа из GHCR вместо build/up используйте:
+# make backup-release && make deploy
 # Если Telegram уже настроен:
 # docker compose --profile telegram up -d publisher
 ```
@@ -173,24 +173,32 @@ docker compose -f compose.yaml -f compose.https.yaml up -d --wait worker web pro
 docker compose -f compose.yaml -f compose.https.yaml --profile telegram down
 ```
 
-`make down` относится к базовой установке; для HTTPS используйте команду с двумя файлами выше. Telegram по-прежнему включается отдельно профилем `telegram`, после проверки канала и токена. Образы Python и Caddy закреплены digest; при плановом обновлении обновляйте digest и повторяйте проверки.
+`make down` останавливает базовые сервисы, `proxy` и `publisher` без удаления данных и сертификатов. Telegram по-прежнему включается отдельно профилем `telegram`, после проверки канала и токена. При работе за контейнером `proxy` `compose.https.yaml` автоматически настраивает `FORWARDED_ALLOW_IPS` для частных Docker-подсетей, чтобы Gunicorn логировал реальный IP клиента. Образы Python, PostgreSQL и Caddy закреплены digest; при плановом обновлении обновляйте digest и повторяйте проверки.
 
 ### Выпуск и откат
 
-Для релиза используйте неизменяемый тег, например `SIGNAL_IMAGE=reddit-reposter:2026-10-18.1` в `.env`. Сначала сохраните резервную копию и предыдущий тег, затем соберите новый образ и пересоздайте процессы. На одном сервере образ можно собирать из checkout; для доставки через registry потребуется отдельно настроить адрес и права push/pull.
+Для деплоя опубликованного из GitHub Actions образа (`ghcr.io/mr8bit/signal-foundry`) задайте при необходимости фиксированный тег или digest в `SIGNAL_RELEASE_IMAGE` (в `.env`) и выполните на сервере:
+
+```sh
+make backup-release
+make deploy         # или make deploy-https при использовании Caddy
+make status
+```
+
+Для локальной сборки на хосте используйте неизменяемый тег `SIGNAL_IMAGE=reddit-reposter:2026-10-18.1` в `.env`:
 
 ```sh
 make check
 make backup
 make build
-make up
+make up             # или make https-up
 make status
 ```
 
-При HTTPS вместо `make up` выполняйте `make https-up`. Если publisher уже работает, пересоздайте его с теми же Compose-файлами и профилем `telegram`. `make backup` создаёт `postgres.dump` и копию файлов; для согласованной копии остановите писателей, как описано выше. Для возврата к прошлому образу верните его тег в `.env` и выполните `up --no-build`; при несовместимых данных восстановите копию в новые volumes.
+Если publisher уже работает, пересоздайте его с теми же Compose-файлами и профилем `telegram`. `make backup` / `make backup-release` создаёт `postgres.dump` и копию файлов; для согласованной копии остановите `worker` и `publisher`, как описано выше. Для возврата к прошлому образу верните его тег в `.env` и выполните `up --no-build` (или `make deploy` с прежним `SIGNAL_RELEASE_IMAGE`); при несовместимых данных восстановите копию в новые volumes. При росте годового архива лимиты памяти `worker` и `web` можно увеличить в `.env` через `WORKER_MEM_LIMIT` и `WEB_MEM_LIMIT` (по умолчанию `512m`).
 
 Новый checkout не содержит рабочего архива. Скопировать код через Git недостаточно для переноса истории: восстановите резервную копию в volumes и перенесите `.env` отдельно. Публичный домен, внешний Git remote и registry этот проект сам не создаёт.
 
 ## Внимание (Attention)
 
-Воркер после каждого сбора записывает показания и тратит до `attention.budget_seconds` (по умолчанию 150 с) на внешние запросы: списки «самое читаемое» изданий, Substack API, Google News RSS, HF API, GitHub API и HN Algolia. Исходящие хосты: `news.google.com`, `hn.algolia.com`, `huggingface.co`, `api.github.com` и домены рассылок Substack. Паузы между запросами задаются в `cache.host_min_intervals`. Необязательный `GITHUB_TOKEN` в `.env` (токен без scopes) поднимает лимит GitHub API с 60 до 5000 запросов в час. Отключить внешние запросы можно через `attention.enabled: false`; пассивные показания из собранных постов записываются всегда.
+Воркер после каждого сбора записывает показания и тратит до `attention.budget_seconds` (`60` с в `config.json`, `150` с по умолчанию в коде) на внешние запросы: списки «самое читаемое» изданий, Substack API, Google News RSS, HF API, GitHub API и HN Algolia. Исходящие хосты: `news.google.com`, `hn.algolia.com`, `huggingface.co`, `api.github.com` и домены рассылок Substack. Паузы между запросами задаются в `cache.host_min_intervals`. Необязательный `GITHUB_TOKEN` в `.env` (токен без scopes) поднимает лимит GitHub API с 60 до 5000 запросов в час. Отключить внешние запросы можно через `attention.enabled: false`; пассивные показания из собранных постов записываются всегда.
